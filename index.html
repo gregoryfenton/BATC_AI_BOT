@@ -1,0 +1,22 @@
+<!DOCTYPE html><html><head><title>Jukebox</title>
+<style>body{background:#222;color:#eee;font-family:sans-serif;padding:20px}
+button{background:#444;color:#eee;border:1px solid #666;padding:10px;margin:5px;cursor:pointer}
+button:hover{background:#555}</style></head><body>
+<h1>BATC Jukebox</h1><div id="list"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+socket.on('library_data', (tracks) => {
+  const list = document.getElementById('list');
+  list.innerHTML = '';
+  tracks.forEach(t => {
+    const btn = document.createElement('button');
+    btn.innerText = t.cleanTitle;
+    btn.onclick = () => {
+      const user = prompt('Your name?');
+      if(user) socket.emit('trigger_video', { file: t.rawName, user });
+    };
+    list.appendChild(btn);
+  });
+});
+</script></body></html>

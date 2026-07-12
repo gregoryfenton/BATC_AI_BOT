@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Logs
+*.log
+logs/
+*.txt
+
+# Runtime/cache data
+cache/
+src/**/cache/
+
+# Temporary files
+*.bak
+*.tmp
+*~
+*.php
+
+# Image files
+*.png
+
+# Environment/secrets
+.env
+
+# OS/editor files
+.DS_Store
+.vscode/
