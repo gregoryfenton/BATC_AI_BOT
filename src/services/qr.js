@@ -118,5 +118,98 @@ async function updateQR(file) {
     try { if (fs.existsSync(QR_TEMP_PATH)) fs.unlinkSync(QR_TEMP_PATH); } catch {}
   }
 }
+/**
+ * Generate QR code for live channel.
+ */
+async function updateLiveQR(channelUrl, channelName = "") {
 
-module.exports = { updateQR, extractYT };
+  try {
+
+    if (!fs.existsSync(QR_DIR)) {
+      fs.mkdirSync(QR_DIR, { recursive: true });
+    }
+
+
+    const url = `${channelUrl}/live`;
+
+
+    logToVirtualWindow(
+      MEDIA_TEXT,
+      QR_TEXT,
+      `Generating live QRCode image for ${url}`
+    );
+
+
+    await qrCode.toFile(
+      QR_TEMP_PATH,
+      url,
+      {
+        errorCorrectionLevel: "H"
+      }
+    );
+
+
+    await fs.promises.rename(
+      QR_TEMP_PATH,
+      QR_PATH
+    );
+
+
+    const text =
+      channelName
+        ? `Watching the ${channelName} livestream`
+        : "Watching livestream";
+
+
+    bufferOBSRequest([
+      {
+        requestType: "SetInputSettings",
+        requestData: {
+          inputName: OBS_SOURCE_NOW_PLAYING_TEXT,
+          inputSettings: {
+            text: cleanForOBS(text)
+          }
+        }
+      }
+    ]);
+
+
+    // Force OBS image source reload
+    await obs.call(
+      "SetInputSettings",
+      {
+        inputName: OBS_SOURCE_QR,
+        inputSettings: {
+          file: QR_PATH
+        }
+      }
+    );
+
+
+    logToVirtualWindow(
+      MEDIA_TEXT,
+      QR_TEXT,
+      `Live QR and text updated.`
+    );
+
+
+  } catch (err) {
+
+    logToVirtualWindow(
+      ERROR_TEXT,
+      QR_TEXT,
+      `updateLiveQR failed: ${err.message}`
+    );
+
+
+    try {
+
+      if (fs.existsSync(QR_TEMP_PATH)) {
+        fs.unlinkSync(QR_TEMP_PATH);
+      }
+
+    } catch {}
+  }
+}
+
+module.exports = { updateQR, updateLiveQR, extractYT };

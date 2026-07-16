@@ -18,6 +18,7 @@ const {
   OBS_SCENE_NAME,
   OBS_SOURCE_BATC_STATS_1,
   OBS_SOURCE_BATC_STREAMS,
+  OBS_SOURCE_PINNED_SOURCES,
   OBS_TEXT,
   BATC_TEXT,
 } = require(process.cwd() + "/src/config");
@@ -65,7 +66,7 @@ async function clearOBSStreamWindows() {
       // 1. Handle VLC Source
       obs.call("StopInput", { inputName: `${OBS_SOURCE_BATC_STREAMS}${i}` }).catch(() => {});
 
-      bufferOBSRequest("SetInputSettings", {
+      await obs.call("SetInputSettings", {
         inputName: `${OBS_SOURCE_BATC_STREAMS}${i}`,
         inputSettings: { playlist: [] } // Only valid for VLC
       });
@@ -78,11 +79,16 @@ async function clearOBSStreamWindows() {
 
       state.activeWindows[i] = null;
       updateSlotStatus();
-      await sleep(500);
     } catch (err) {
       logToVirtualWindow(ERROR_TEXT, OBS_TEXT, `clearOBSStreamWindows failed: Window ${i}: ${err.message}`);
     }
   }
+}
+
+let scrollThisWindow = {};
+
+for (let i = 0; i < MAX_STREAMS; i++) {
+  scrollThisWindow[i] = false;
 }
 
 function updateScrollingText(index, streamId) {
@@ -92,13 +98,15 @@ function updateScrollingText(index, streamId) {
 
   const textSource = `${OBS_SOURCE_BATC_STREAMS}${index} Text`;
 
-  const fullText = `${streamId || "NONE"}  `;
+  const fullText = `${streamId || "NONE"}`;
   let display;
 
   if (fullText.length <= 5) {
+    scrollThisWindow[index] = false;
     display = fullText.padEnd(5, " ");
   } else {
-    const str = fullText + fullText;
+    scrollThisWindow[index] = true;
+    const str = `${fullText}  `.repeat(2);
 
     display = str.substring(scrollStates[index], scrollStates[index] + 5);
 
@@ -125,9 +133,32 @@ function startScrollTimer() {
     for (let i = 1; i <= MAX_STREAMS; i++) {
       const id = state.activeWindows[i];
 
-      if (id) updateScrollingText(i, id);
+      if (id && scrollThisWindow[i]) updateScrollingText(i, id);
     }
   }, 500);
+}
+
+async function getPinnedSources() {
+  try {
+    const result = await obs.call("GetInputSettings", {
+      inputName: OBS_SOURCE_PINNED_SOURCES
+    });
+
+    return (result.inputSettings.text || "")
+					.toLowerCase()
+					.split(/\r?\n/)
+					.map((x) => x.trim())
+					.filter(Boolean);
+
+  } catch (err) {
+    logToVirtualWindow(
+      ERROR_TEXT,
+      OBS_TEXT,
+      `Unable to read pinned sources: ${err.message}`
+    );
+
+    return [];
+  }
 }
 
 async function updateOBSWindow(index, streamId, type = "other", listIndex = -1) {
@@ -145,6 +176,7 @@ async function updateOBSWindow(index, streamId, type = "other", listIndex = -1) 
           type,
           listIndex,
           id: cleanId,
+          age: 0,
         }
       : null;
 
@@ -200,7 +232,7 @@ async function updateOBSWindow(index, streamId, type = "other", listIndex = -1) 
   }
 }
 
-async function commitTextStats() {
+async function commitTextStatsOld() {
   try {
     const activeIds = Object.values(state.activeWindows || {}).filter(Boolean);
 
@@ -218,7 +250,7 @@ async function commitTextStats() {
     };
 
     const out =
-      `<markup><span font_weight="bold" size="large">BATC STREAMS:</span>${NEWLINE_TEXT}` +
+      `<markup><span font_weight="bold" size="large">BATC LIVESTREAMS:</span>${NEWLINE_TEXT}` +
       `<b>MEMBERS:</b> ${format(state.batcData.members, "#ffffff")}${NEWLINE_TEXT}` +
       `<b>REPEATERS:</b> ${format(state.batcData.repeaters, "#00ffff")}${NEWLINE_TEXT}` +
       `<b>EVENTS:</b> ${format(state.batcData.events, "#ffff00")}</markup>`;
@@ -230,6 +262,75 @@ async function commitTextStats() {
         text: out,
       },
     });
+  } catch (err) {
+    logToVirtualWindow(ERROR_TEXT, BATC_TEXT, err.message);
+  }
+}
+
+async function commitTextStats() {
+  try {
+    const activeIds = Object.values(state.activeWindows || {})
+      .filter(Boolean)
+      .map(x => x.toUpperCase());
+
+    const pinnedIds = new Set(
+      (state.streamRotation?.pinned || [])
+        .map(x => x.toUpperCase())
+    );
+
+    const eventIds = new Set(
+      (state.streamRotation?.events || [])
+        .map(x => x.toUpperCase())
+    );
+
+    const format = (list, color) => {
+      if (!list || !list.length)
+        return `<span foreground="${color}">None</span>`;
+
+      return list
+        .slice()
+        .sort((a, b) =>
+          a.id.localeCompare(
+            b.id,
+            undefined,
+            {
+              sensitivity: "base"
+            }
+          )
+        )
+        .map((s) => {
+          const id = s.id.toUpperCase();
+
+          const viewing = activeIds.includes(id);
+          const pinned = pinnedIds.has(id);
+          const event = eventIds.has(id);
+
+          let prefix = "";
+
+          if (event)
+            prefix += "📡";
+
+          if (pinned)
+            prefix += "📌";
+
+          return `<span foreground="${color}" font_weight="${viewing ? "bold" : "normal"}">${viewing ? `[${id}${prefix}]` : `${id}${prefix}`}</span>`;
+        })
+        .join(" ");
+    };
+
+    const out =
+      `<markup><span font_weight="bold" size="large">BATC LIVESTREAMS:</span>${NEWLINE_TEXT}` +
+      `<b>MEMBERS:</b> ${format(state.batcData.members, "#ffffff")}${NEWLINE_TEXT}` +
+      `<b>REPEATERS:</b> ${format(state.batcData.repeaters, "#00ffff")}${NEWLINE_TEXT}` +
+      `<b>EVENTS:</b> ${format(state.batcData.events, "#ffff00")}</markup>`;
+
+    bufferOBSRequest("SetInputSettings", {
+      inputName: OBS_SOURCE_BATC_STATS_1,
+      inputSettings: {
+        text: out,
+      },
+    });
+
   } catch (err) {
     logToVirtualWindow(ERROR_TEXT, BATC_TEXT, err.message);
   }
@@ -295,15 +396,24 @@ function findOldestWindow(type) {
   let oldest = null;
 
   for (let i = 1; i <= MAX_STREAMS; i++) {
+
     const meta = state.windowMeta[i];
 
-    if (meta && meta.type === type) {
-      if (oldest === null || meta.age < oldest.age) {
-        oldest = {
-          window: i,
-          age: meta.age,
-        };
-      }
+    if (!meta)
+      continue;
+
+    if (meta.type !== type)
+      continue;
+
+
+    if (
+      oldest === null ||
+      meta.age > oldest.age
+    ) {
+      oldest = {
+        window: i,
+        age: meta.age
+      };
     }
   }
 
@@ -312,7 +422,12 @@ function findOldestWindow(type) {
 
 function ageWindows() {
   for (let i = 1; i <= MAX_STREAMS; i++) {
-    if (state.windowMeta[i]) state.windowMeta[i].age++;
+
+    if (state.windowMeta[i]) {
+
+      state.windowMeta[i].age++;
+
+    }
   }
 }
 
@@ -392,15 +507,30 @@ async function rotateOneType(type, list) {
 
   const current = state.activeWindows[window];
 
-  if (current && current.toUpperCase() === entry.id.toUpperCase()) {
+  if (
+    current &&
+    current.toUpperCase() === entry.id.toUpperCase()
+  ) {
     return;
   }
+
+
+  const alreadyShowing = Object.values(state.activeWindows)
+    .filter(Boolean)
+    .some(
+      x => x.toUpperCase() === entry.id.toUpperCase()
+    );
+
+  if (alreadyShowing) {
+    return;
+  }
+
 
   await updateOBSWindow(
     window,
     entry.id,
     type,
-    entry.index,
+    entry.index
   );
 
   state.windowMeta[window] = {
@@ -620,11 +750,13 @@ async function resetGroupPositions() {
       }
     });
 
+    /*
     logToVirtualWindow(
       SYSTEM_TEXT,
       ROTATION_TEXT,
       `${group.name} moved to X:${group.x} Y:${newY} (height ${groupHeight}).`
     );
+    */
   }
 }
 
@@ -646,175 +778,571 @@ async function resetGroupPositions() {
   * slideWindowsAlphabetically
   * Optimized to run animations in parallel while preventing WebSocket starvation.
   */
- async function slideWindowsAlphabetically() {
-   try {
-     if (state.isSystemReady === false) {
-       logToVirtualWindow(SYSTEM_TEXT, ROTATION_TEXT, "Rotation skipped: System still initializing.");
-       return;
-     }
 
-     const activeEntries = Object.entries(state.activeWindows || {}).filter(([_, v]) => v);
-     const combinedStreams = [
-       ...activeEntries.filter(([id, name]) => state.batcData.events.some(e => e.id.toLowerCase() === name.toLowerCase())).sort((a, b) => a[1].localeCompare(b[1], undefined, { sensitivity: "base" })),
-       ...activeEntries.filter(([id, name]) => !state.batcData.events.some(e => e.id.toLowerCase() === name.toLowerCase())).sort((a, b) => a[1].localeCompare(b[1], undefined, { sensitivity: "base" }))
-     ];
+let slideBusy = false;
 
-     const sceneItems = await obs.call("GetSceneItemList", { sceneName: OBS_SCENE_NAME });
-     const slots = [];
-     for (let i = 1; i <= MAX_STREAMS; i++) {
-       const item = sceneItems.sceneItems.find(it => it.sourceName === `BATC Stream ${i} Group`);
-       if (item) {
-         const t = await obs.call("GetSceneItemTransform", { sceneName: OBS_SCENE_NAME, sceneItemId: item.sceneItemId });
-         slots.push({ x: Number(t.sceneItemTransform.positionX), y: Number(t.sceneItemTransform.positionY) });
-       }
-     }
-     slots.sort((a, b) => a.y - b.y);
+async function slideWindowsAlphabetically() {
+  if (slideBusy) {
+    logToVirtualWindow(
+      INFO_TEXT,
+      ROTATION_TEXT,
+      "Slide skipped: another slide is already in progress."
+    );
+    return;
+  }
 
-     const slideDuration = await getSlideSpeed();
+  slideBusy = true;
 
-     // Strategy: Run all animations in parallel (using Promise.all)
-     // but ensure the moveSourceSmoothly internal loop is non-blocking.
-     const moveTasks = [];
-     for (let i = 0; i < Math.min(combinedStreams.length, slots.length); i++) {
-       const groupItem = sceneItems.sceneItems.find(it => it.sourceName === `BATC Stream ${combinedStreams[i][0]} Group`);
-       if (groupItem) {
-         // We push the promise without 'await'-ing it here,
-         // allowing all moves to begin simultaneously.
-         moveTasks.push(moveSourceSmoothly(groupItem.sceneItemId, slots[i].x, slots[i].y, slideDuration, 100));
-       }
-     }
+  try {
+    if (state.isSystemReady === false) {
+      logToVirtualWindow(
+        SYSTEM_TEXT,
+        ROTATION_TEXT,
+        "Rotation skipped: System still initializing."
+      );
+      return;
+    }
 
-     // Run parallel animations
-     await Promise.all(moveTasks);
+    const activeEntries = Object.entries(state.activeWindows || {})
+      .filter(([_, v]) => v);
 
-     logToVirtualWindow(SYSTEM_TEXT, ROTATION_TEXT, `Groups sorted: ${combinedStreams.length} streams moved.`);
-   } catch (err) {
-     logToVirtualWindow(ERROR_TEXT, OBS_TEXT, `slideWindowsAlphabetically failed: ${err.message}`);
-   }
- }
+    if (!activeEntries.length) {
+      return;
+    }
 
- async function refreshBATCStreams() {
-   try {
-     logToVirtualWindow(SYSTEM_TEXT, ROTATION_TEXT, `refreshBATCStreams started.`);
+    const eventIds = new Set(
+      (state.batcData.events || [])
+        .map(e => e.id.toLowerCase())
+    );
 
-     const res = await axios.get(BATC_API_URL, { timeout: 5000 });
+    const pinnedIds = new Set(
+      (state.batcData.pinned || [])
+        .map(e => e.id.toLowerCase())
+    );
 
-     if (!res?.data) {
-       throw new Error("No data received from BATC API.");
-     }
+    const combinedStreams = [
+      ...activeEntries.filter(([_, name]) =>
+        eventIds.has(name.toLowerCase())
+      ),
 
-     const uniqueCaseInsensitive = (array) => {
-       const seen = new Set();
-       return array.filter((item) => {
-         if (typeof item !== 'string') return false;
-         const key = item.toLowerCase();
-         if (seen.has(key)) return false;
-         seen.add(key);
-         return true;
-       });
-     };
+      ...activeEntries.filter(([_, name]) =>
+        pinnedIds.has(name.toLowerCase())
+      ),
 
-     const extractUrls = (items) => (items || [])
-       .filter((s) => s?.active > 0 && s?.stream_output_url)
-       .map((s) => s.stream_output_url);
+      ...activeEntries.filter(([_, name]) =>
+        !eventIds.has(name.toLowerCase()) &&
+        !pinnedIds.has(name.toLowerCase())
+      )
+    ];
 
-     const rawEvents = extractUrls(res.data.events);
-     const rawRepeaters = extractUrls(res.data.repeaters);
-     const rawMembers = extractUrls(res.data.members);
+    const sceneItems = await obs.call(
+      "GetSceneItemList",
+      {
+        sceneName: OBS_SCENE_NAME
+      }
+    );
 
-     const finalEvents = uniqueCaseInsensitive(rawEvents).sort((a, b) =>
-       a.localeCompare(b, undefined, { sensitivity: "base" }),
-     );
+    const groups = [];
 
-     const eventKeys = new Set(finalEvents.map((s) => s.toLowerCase()));
+    for (let i = 1; i <= MAX_STREAMS; i++) {
+      const item = sceneItems.sceneItems.find(
+        it => it.sourceName === `BATC Stream ${i} Group`
+      );
 
-     const finalRepeaters = uniqueCaseInsensitive(rawRepeaters)
-       .filter((s) => !eventKeys.has(s.toLowerCase()))
-       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+      if (!item)
+        continue;
 
-     const repeaterKeys = new Set(finalRepeaters.map((s) => s.toLowerCase()));
+      const transform = await obs.call(
+        "GetSceneItemTransform",
+        {
+          sceneName: OBS_SCENE_NAME,
+          sceneItemId: item.sceneItemId
+        }
+      );
 
-     const finalMembers = uniqueCaseInsensitive(rawMembers)
-       .filter((s) => !eventKeys.has(s.toLowerCase()) && !repeaterKeys.has(s.toLowerCase()))
-       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+      groups.push({
+        slot: i,
+        sceneItemId: item.sceneItemId,
+        x: Number(transform.sceneItemTransform.positionX),
+        y: Number(transform.sceneItemTransform.positionY)
+      });
+    }
 
-     state.batcData = {
-       members: finalMembers.map((id) => ({ id })),
-       repeaters: finalRepeaters.map((id) => ({ id })),
-       events: finalEvents.map((id) => ({ id })),
-     };
+    if (!groups.length) {
+      return;
+    }
 
-     const filterRoom = (list) =>
-       list.filter((id) => id && id.toLowerCase() !== (ROOM?.toLowerCase() || "") && id.toLowerCase() !== "gb3ut");
+    const slots = [...groups]
+      .sort((a, b) => a.y - b.y);
 
-     const events = filterRoom(finalEvents);
-     const others = filterRoom([...finalRepeaters, ...finalMembers]);
+    const slideDuration = await getSlideSpeed();
 
-     if (!state.streamRotation.initialised) {
-       state.streamRotation = { events, others, eventPtr: 0, otherPtr: 0, eventSlots: [], otherSlots: [], initialised: true };
-       let slot = 1;
+    const moves = [];
 
-       for (let i = 0; i < events.length && slot <= MAX_STREAMS; i++) {
-         await updateOBSWindow(slot, events[i], "event", i);
-         state.streamRotation.eventSlots.push({ slot, stream: events[i] });
-         slot++;
-       }
-       for (let i = 0; i < others.length && slot <= MAX_STREAMS; i++) {
-         await updateOBSWindow(slot, others[i], "other", i);
-         state.streamRotation.otherSlots.push({ slot, stream: others[i] });
-         slot++;
-       }
-       updateSlotStatus();
-       await commitTextStats();
-       return;
-     }
+    for (
+      let position = 0;
+      position < Math.min(combinedStreams.length, slots.length);
+      position++
+    ) {
+      const windowIndex = Number(combinedStreams[position][0]);
 
-     state.streamRotation.events = events;
-     state.streamRotation.others = others;
+      const group = groups.find(
+        g => g.slot === windowIndex
+      );
 
-     // Helper: Use a fire-and-forget wrapper to avoid blocking the loop
-     const replaceOldest = async (type, list, slots, pointerName) => {
-       if (!list.length || !slots.length) return;
+      if (!group)
+        continue;
 
-       let candidate = null;
-       let ptr = state.streamRotation[pointerName];
-       const active = Object.values(state.activeWindows || {}).filter((v) => typeof v === 'string').map((x) => x.toLowerCase());
+      const target = slots[position];
 
-       for (let i = 0; i < list.length; i++) {
-         const possible = list[ptr];
-         if (possible && !active.includes(possible.toLowerCase())) {
-           candidate = possible;
-           break;
-         }
-         ptr = (ptr + 1) % list.length;
-       }
+      // Don't move if already there
+      if (
+        Math.round(group.x) === Math.round(target.x) &&
+        Math.round(group.y) === Math.round(target.y)
+      ) {
+        continue;
+      }
 
-       if (!candidate) return;
+      moves.push(
+        moveSourceSmoothly(
+          group.sceneItemId,
+          target.x,
+          target.y,
+          slideDuration,
+          100
+        )
+      );
+    }
 
-       const oldest = slots.shift();
-       state.streamRotation[pointerName] = (ptr + 1) % list.length;
+    await Promise.all(moves);
 
-       logToVirtualWindow(SYSTEM_TEXT, ROTATION_TEXT, `Replaced ${type} window ${oldest.slot}: ${candidate}`);
+    logToVirtualWindow(
+      SYSTEM_TEXT,
+      ROTATION_TEXT,
+      `Groups sorted: ${combinedStreams.length} streams moved.`
+    );
 
-       // We do NOT await updateOBSWindow here if we want to remain responsive
-       // or we await it individually without blocking the parent chain
-       updateOBSWindow(oldest.slot, candidate, type, state.streamRotation[pointerName])
-         .catch(err => logToVirtualWindow(ERROR_TEXT, OBS_TEXT, `Background update failed: ${err.message}`));
+  } catch (err) {
+    logToVirtualWindow(
+      ERROR_TEXT,
+      OBS_TEXT,
+      `slideWindowsAlphabetically failed: ${err.message}`
+    );
 
-       slots.push({ slot: oldest.slot, stream: candidate });
-     };
+  } finally {
+    slideBusy = false;
+  }
+}
 
-     // Trigger replacements in parallel
-     await Promise.all([
-       replaceOldest("event", state.streamRotation.events, state.streamRotation.eventSlots, "eventPtr"),
-       replaceOldest("other", state.streamRotation.others, state.streamRotation.otherSlots, "otherPtr")
-     ]);
+let rotationBusy = false;
 
-     await commitTextStats();
-   } catch (err) {
-     logToVirtualWindow(ERROR_TEXT, BATC_TEXT, `refreshBATCStreams failed: ${err.message}`);
-   }
- }
+async function refreshBATCStreams() {
+  try {
+    if (rotationBusy) return;
+
+    rotationBusy = true;
+
+    logToVirtualWindow(
+      SYSTEM_TEXT,
+      ROTATION_TEXT,
+      `refreshBATCStreams started.`
+    );
+
+    const res = await axios.get(BATC_API_URL, { timeout: 5000 });
+
+    if (!res?.data) {
+      throw new Error("No data received from BATC API.");
+    }
+
+    ageWindows();
+
+    const unique = (arr) => {
+      const seen = new Set();
+
+      return arr.filter(x => {
+        const k = x.toLowerCase();
+
+        if (seen.has(k))
+          return false;
+
+        seen.add(k);
+        return true;
+      });
+    };
+
+    const extract = (items) =>
+      (items || [])
+        .filter(s => s?.active > 0 && s?.stream_output_url)
+        .map(s => s.stream_output_url);
+
+
+    const filterRoom = (list) =>
+      list.filter(id =>
+        id &&
+        id.toLowerCase() !== (ROOM || "").toLowerCase() &&
+        id.toLowerCase() !== "gb3ut"
+      );
+
+
+    //
+    // Raw live streams
+    //
+
+    const liveEvents = unique(
+      filterRoom(extract(res.data.events))
+    );
+
+    const liveRepeaters = unique(
+      filterRoom(extract(res.data.repeaters))
+    );
+
+    const liveMembers = unique(
+      filterRoom(extract(res.data.members))
+    );
+
+
+    //
+    // Events always win
+    //
+
+    const eventKeys = new Set(
+      liveEvents.map(x => x.toLowerCase())
+    );
+
+
+    //
+    // Pinned streams
+    //
+
+    const configuredPinned = await getPinnedSources();
+
+    const pinned = unique(
+      configuredPinned
+        .filter(x =>
+          [...liveEvents,
+           ...liveRepeaters,
+           ...liveMembers]
+          .some(y => y.toLowerCase() === x.toLowerCase())
+        )
+        .filter(x => !eventKeys.has(x.toLowerCase()))
+    );
+
+
+    const pinnedKeys = new Set(
+      pinned.map(x => x.toLowerCase())
+    );
+
+
+    //
+    // Others
+    //
+
+    const others = unique([
+      ...liveRepeaters,
+      ...liveMembers
+    ])
+    .filter(x =>
+      !eventKeys.has(x.toLowerCase()) &&
+      !pinnedKeys.has(x.toLowerCase())
+    )
+    .sort((a,b) =>
+      a.localeCompare(b, undefined, {sensitivity:"base"})
+    );
+
+
+    state.batcData = {
+      events: liveEvents.map(id => ({id})),
+      pinned: pinned.map(id => ({id})),
+      repeaters: liveRepeaters.map(id => ({id})),
+      members: liveMembers.map(id => ({id}))
+    };
+
+
+    //
+    // First run
+    //
+
+    if (!state.rotationInitialised) {
+
+      state.streamRotation = {
+        events: liveEvents,
+        pinned,
+        others,
+
+        eventPtr:0,
+        otherPtr:0,
+
+        eventSlots:[],
+        pinnedSlots:[],
+        otherSlots:[],
+
+        initialised:true
+      };
+
+
+      let slot = 1;
+
+
+      for (const id of liveEvents) {
+
+        if (slot > MAX_STREAMS)
+          break;
+
+        await updateOBSWindow(
+          slot,
+          id,
+          "event"
+        );
+
+        state.streamRotation.eventSlots.push({
+          slot,
+          stream:id
+        });
+
+        slot++;
+      }
+
+
+      for (const id of pinned) {
+
+        if (slot > MAX_STREAMS)
+          break;
+
+        await updateOBSWindow(
+          slot,
+          id,
+          "pinned"
+        );
+
+        state.streamRotation.pinnedSlots.push({
+          slot,
+          stream:id
+        });
+
+        slot++;
+      }
+
+
+      for (const id of others) {
+
+        if (slot > MAX_STREAMS)
+          break;
+
+        await updateOBSWindow(
+          slot,
+          id,
+          "other"
+        );
+
+        state.streamRotation.otherSlots.push({
+          slot,
+          stream:id
+        });
+
+        slot++;
+      }
+
+
+      state.rotationInitialised = true;
+
+      updateSlotStatus();
+
+      await commitTextStats();
+
+      return;
+    }
+
+
+    //
+    // Existing rotation
+    //
+
+    state.streamRotation.events = liveEvents;
+    state.streamRotation.pinned = pinned;
+    state.streamRotation.others = others;
+
+    //
+    // Remove streams that are no longer valid
+    //
+
+    const validStreams = new Set([
+      ...liveEvents,
+      ...pinned,
+      ...others
+    ].map(x => x.toLowerCase()));
+
+
+    for (let slot = 1; slot <= MAX_STREAMS; slot++) {
+
+      const current = state.activeWindows[slot];
+
+      if (!current)
+        continue;
+
+
+      const currentLower = current.toLowerCase();
+
+      const meta = state.windowMeta[slot];
+
+
+      //
+      // Pinned stream removed from pinned list
+      //
+      if (
+        meta?.type === "pinned" &&
+        !pinned.some(
+          x => x.toLowerCase() === currentLower
+        )
+      ) {
+
+        logToVirtualWindow(
+          SYSTEM_TEXT,
+          ROTATION_TEXT,
+          `Pinned stream removed: ${current}`
+        );
+
+
+        await updateOBSWindow(
+          slot,
+          null,
+          "empty"
+        );
+
+
+        state.activeWindows[slot] = null;
+        state.windowMeta[slot] = null;
+
+        continue;
+      }
+
+
+      //
+      // Stream disappeared completely
+      //
+      if (!validStreams.has(currentLower)) {
+
+        logToVirtualWindow(
+          SYSTEM_TEXT,
+          ROTATION_TEXT,
+          `Stream no longer live: ${current}`
+        );
+
+
+        await updateOBSWindow(
+          slot,
+          null,
+          "empty"
+        );
+
+
+        state.activeWindows[slot] = null;
+        state.windowMeta[slot] = null;
+      }
+    }
+
+
+    const active = new Set(
+      Object.values(state.activeWindows)
+        .filter(Boolean)
+        .map(x => x.toLowerCase())
+    );
+
+
+    //
+    // Fill empty slots
+    //
+
+    for (let i = 1; i <= MAX_STREAMS; i++) {
+
+      if (state.activeWindows[i])
+        continue;
+
+
+      let candidate = null;
+      let type = null;
+
+
+      candidate = liveEvents.find(
+        x => !active.has(x.toLowerCase())
+      );
+
+      if (candidate)
+        type="event";
+
+
+      if (!candidate) {
+
+        candidate = pinned.find(
+          x => !active.has(x.toLowerCase())
+        );
+
+        if (candidate)
+          type="pinned";
+      }
+
+
+      if (!candidate) {
+
+        candidate = others.find(
+          x => !active.has(x.toLowerCase())
+        );
+
+        if (candidate)
+          type="other";
+      }
+
+
+      if (!candidate)
+        continue;
+
+
+      await updateOBSWindow(
+        i,
+        candidate,
+        type
+      );
+
+      active.add(candidate.toLowerCase());
+
+
+      active.add(candidate.toLowerCase());
+    }
+
+
+    //
+    // Rotate normal streams only
+    //
+    //
+    /*
+    logToVirtualWindow(
+      SYSTEM_TEXT,
+      ROTATION_TEXT,
+      JSON.stringify(state.windowMeta)
+    );
+    */
+    await rotateOneType(
+      "other",
+      others
+    );
+
+
+    await commitTextStats();
+
+
+  } catch(err) {
+
+    logToVirtualWindow(
+      ERROR_TEXT,
+      BATC_TEXT,
+      `refreshBATCStreams failed:\n${err.stack || err.message}`
+    );
+
+  } finally {
+
+    rotationBusy=false;
+
+  }
+}
 
 async function handleStreamPlaybackEnded(inputName) {
   try {
@@ -826,7 +1354,27 @@ async function handleStreamPlaybackEnded(inputName) {
 
     const index = parseInt(match[1], 10);
 
-    if (Date.now() < state.ignoreWindowEventsUntil[index]) return;
+    if (state.streamRotation?.eventSlots) {
+      state.streamRotation.eventSlots =
+        state.streamRotation.eventSlots.filter(s => s.slot !== index);
+    }
+
+    if (state.streamRotation?.otherSlots) {
+      state.streamRotation.otherSlots =
+        state.streamRotation.otherSlots.filter(s => s.slot !== index);
+    }
+
+    if (
+      state.ignoreWindowEventsUntil &&
+      Date.now() < (state.ignoreWindowEventsUntil[index] || 0)
+    ) {
+      logToVirtualWindow(
+        INFO_TEXT,
+        MEDIA_TEXT,
+        `Ignoring playback event for ${inputName} during startup grace period`
+      );
+      return;
+    }
 
     logToVirtualWindow(
       INFO_TEXT,MEDIA_TEXT,`Media playback stopped on ${inputName}`
@@ -838,8 +1386,32 @@ async function handleStreamPlaybackEnded(inputName) {
        The next tick will replace it.
     */
 
-    if (state.windowMeta[index])
-      state.windowMeta[index].age = Number.MAX_SAFE_INTEGER;
+    // Release this window immediately
+    state.activeWindows[index] = null;
+    state.windowMeta[index] = null;
+
+    // Remove VLC content immediately
+    await obs
+      .call("StopInput", {
+        inputName: `${OBS_SOURCE_BATC_STREAMS}${index}`,
+      })
+      .catch(() => {});
+
+    bufferOBSRequest("SetInputSettings", {
+      inputName: `${OBS_SOURCE_BATC_STREAMS}${index}`,
+      inputSettings: {
+        playlist: [],
+      },
+    });
+
+    bufferOBSRequest("SetInputSettings", {
+      inputName: `${OBS_SOURCE_BATC_STREAMS}${index} Text`,
+      inputSettings: {
+        text: "",
+      },
+    });
+
+    updateSlotStatus();
 
     await refreshBATCStreams();
   } catch (err) {
@@ -893,6 +1465,8 @@ function getNextStream(listName, active) {
 }
 
 async function startRotationService() {
+  stopRotationService();
+
   await resetGroupPositions();
 
   startScrollTimer();
@@ -911,6 +1485,21 @@ function stopRotationService() {
   }
 
   resetRotationState();
+  state.streamRotation = {
+    initialised:false,
+
+    events:[],
+    pinned:[],
+    others:[],
+
+    eventSlots:[],
+    pinnedSlots:[],
+    otherSlots:[],
+
+    eventPtr:0,
+    otherPtr:0
+  };
+
 }
 
 module.exports = {

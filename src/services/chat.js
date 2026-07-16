@@ -155,7 +155,7 @@ function scheduleHourlyAnnouncement(socket) {
         const sunPos = sunPosition();
 
         const aiReply = await generateAIResponse(
-          `Write one concise philosophical sentence for an amateur radio chat room.
+          `Write one concise philosophical sentence for an amateur radio chat room. Include the current time in 12 hour format.
 
         Current local time: ${timeString}.
         Current solar elevation: ${sunPos.altitude.toFixed(1)}°.
@@ -163,12 +163,7 @@ function scheduleHourlyAnnouncement(socket) {
         Current longitude is: ${LONGITUDE}
 
         Facts you must follow:
-        - The current time is authoritative.
-        - If the time is between 12:00 and 16:59 it is afternoon.
-        - Do not mention dawn, dusk, sunset, sunrise, evening or night unless the current time is consistent with them.
-        - Keep it under 25 words.
-        - Do not use emojis.
-        - Mention the time.`,
+        - The current time is authoritative.`,
           "System",
         );
         const message = aiReply
@@ -289,18 +284,53 @@ async function initialiseChatClient() {
         OBS_SOURCE_VIEWERS_NUMBER,
         `Online: ${cleanForOBS(count)} viewer${pluralSuffix}`,
       );
+
+      const lurkerCount = Math.max(
+        0,
+        currentViewers - state.currentNicks.length
+      );
+
+      const formattedNicks = [
+        ...state.currentNicks.map(cleanForOBS),
+        ...Array(lurkerCount).fill("<i>A lurker</i>")
+      ]
+      .join(NEWLINE_TEXT);
+
+
+      await updateOBSText(
+        OBS_SOURCE_NICKS,
+        `${formattedNicks}`
+      );
     });
 
     socket.on("nicks", async (data) => {
       const newNicks = data.nicks || [];
+
       const joined = newNicks.filter(
         (n) => !state.currentNicks.includes(n) && n !== NICK,
       );
+
       state.currentNicks = newNicks;
-      const formattedNicks = state.currentNicks
-        .map(cleanForOBS)
-        .join(NEWLINE_TEXT);
-      await updateOBSText(OBS_SOURCE_NICKS, `${formattedNicks}`);
+
+
+      const lurkerCount = Math.max(
+        0,
+        currentViewers - state.currentNicks.length
+      );
+
+
+      const formattedNicks = [
+        ...state.currentNicks.map(cleanForOBS),
+        ...Array(lurkerCount).fill("<i>A lurker</i>")
+      ]
+      .join(NEWLINE_TEXT);
+
+
+      await updateOBSText(
+        OBS_SOURCE_NICKS,
+        `${formattedNicks}`
+      );
+
       let isKnown = null;
 
       for (const newUser of joined) {

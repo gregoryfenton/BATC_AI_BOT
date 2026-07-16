@@ -47,7 +47,7 @@ module.exports = {
 
   // Number of simultaneous streams
   MAX_STREAMS: 2,
-
+  OBS_SOURCE_PINNED_SOURCES: "Pinned Sources",
   // BATC Stream API Settings
   BATC_API_URL: "https://batc.org.uk/live-api/stream_list.php",
   BATC_RTMP_BASE: "rtmp://rtmp.batc.org.uk/live/",
@@ -107,12 +107,14 @@ module.exports = {
   OBS_SOURCE_AI_OUTPUT: "AI_OUTPUT",
   OBS_SOURCE_BATC_STATS_1: "BATC Stats 1",
   OBS_SOURCE_BATC_STREAMS: "BATC Stream ",
-  OBS_SOURCE_QR: "qr",
+  OBS_SOURCE_QR: "Now Playing QRCode",
   OBS_SOURCE_VIEWERS_NUMBER: "Viewers Number",
   OBS_SOURCE_VIDEO_DESCRIPTION_TEXT: "Video Description Text",
   OBS_SOURCE_YT_CHANNEL_NAME: "YT Channel Name",
   OBS_SOURCE_YT_UPLOAD_DATE: "YT Upload Date",
   OBS_SOURCE_MAIN_STREAM_VIDEO: "Main Stream Video",
+  OBS_SOURCE_LIVE_VIDEO: "Live Video",
+  OBS_SOURCE_LIVE_PLAYLIST: "Live Video Playlist",
 };
 
 /*

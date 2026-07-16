@@ -10,12 +10,27 @@ function cleanForOBS(text) {
   return str.replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
-function cleanTitle(file) {
+function cleanTitleOld(file) {
   try {
     return file
       .replace(/\.[^.]+$/, "")
       .replace(/\[.*?\]/g, "")
       .replace(/^.*?(?=[A-Za-z])/, "")
+      .replace(/\s+/g, " ")
+      .replace(/_/g, " ")
+      .trim();
+  } catch (err) {
+    logToVirtualWindow(ERROR_TEXT, MEDIA_TEXT, `cleanTitle failed: ${err.message}`);
+    return file;
+  }
+}
+
+function cleanTitle(file) {
+  try {
+    return file
+      .replace(/\.[^.]+$/, "")
+      .replace(/\[.*?\]/g, "")
+      .replace(/^\d{8}\s*[-_ ]?\s*/, "")
       .replace(/\s+/g, " ")
       .replace(/_/g, " ")
       .trim();

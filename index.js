@@ -41,7 +41,6 @@ const logger = require(process.cwd() + "/src/utils/logger"
 const { obs, updateOBSText, stopOBSService, bufferOBSRequest } = require(process.cwd() + "/src/services/obs");
 const { updateQR, extractYT } = require(process.cwd() + "/src/services/qr");
 const { getObsPid, getMediaFiles } = require(process.cwd() + "/src/utils/procfs");
-const { OBS_SCENE_NAME } = require(process.cwd() + "/src/config");
 
 const {
   clearOBSStreamWindows,
@@ -104,6 +103,9 @@ const {
   OBS_SOURCE_YT_CHANNEL_NAME,
   OBS_SOURCE_YT_UPLOAD_DATE,
   OBS_SOURCE_MAIN_STREAM_VIDEO,
+  OBS_SOURCE_LIVE_VIDEO,
+  OBS_SOURCE_LIVE_PLAYLIST,
+  OBS_SCENE_NAME,
 } = require(process.cwd() + "/src/config");
 
 const {
@@ -301,26 +303,68 @@ async function reorderPlaylistToCurrent(inputName, currentFilename) {
 }
 
 async function pollMediaStatus() {
+
   try {
-    const res = await obs.call("GetMediaInputStatus", {
-      inputName: OBS_SOURCE_MAIN_STREAM_VIDEO,
-    });
+
+    let inputName = OBS_SOURCE_MAIN_STREAM_VIDEO;
+
+    let res;
+
+
+    // Check live source first
+    const liveStatus = await obs.call(
+      "GetMediaInputStatus",
+      {
+        inputName: OBS_SOURCE_LIVE_VIDEO,
+      }
+    );
+
+
+    if (
+      liveStatus.mediaState === "OBS_MEDIA_STATE_PLAYING" ||
+      liveStatus.mediaState === "OBS_MEDIA_STATE_PAUSED"
+    ) {
+
+      inputName = OBS_SOURCE_LIVE_VIDEO;
+
+      res = liveStatus;
+
+    } else {
+
+      res = await obs.call(
+        "GetMediaInputStatus",
+        {
+          inputName: OBS_SOURCE_MAIN_STREAM_VIDEO,
+        }
+      );
+    }
+
 
     state.mediaCursor = res.mediaCursor || 0;
 
     state.mediaDuration = res.mediaDuration || 0;
 
+
     updateTerminalLine(
       "media",
-      INFO_TEXT,MEDIA_TEXT,`Media Status: ${JSON.stringify({
+      INFO_TEXT,
+      MEDIA_TEXT,
+      `Media Status: ${JSON.stringify({
         cursor: fmt(state.mediaCursor),
         duration: fmt(state.mediaDuration),
         state: res.mediaState,
       })}`,
     );
 
+
   } catch (err) {
-    logToVirtualWindow(ERROR_TEXT, MEDIA_TEXT, `pollMediaStatus failed: ${err.message}`);
+
+    logToVirtualWindow(
+      ERROR_TEXT,
+      MEDIA_TEXT,
+      `pollMediaStatus failed: ${err.message}`
+    );
+
   }
 }
 
@@ -569,6 +613,136 @@ async function connectOBS() {
   }
 }
 
+let livePlaylistChannels = new Map();
+
+async function updateLivePlaylist() {
+
+  try {
+
+    const result = await obs.call(
+      "GetInputSettings",
+      {
+        inputName: OBS_SOURCE_LIVE_PLAYLIST
+      }
+    );
+
+
+    const text =
+      result.inputSettings.text || "";
+
+
+    const channels = new Map();
+
+
+    text
+      .split("\n")
+      .map(line => line.trim())
+      .filter(Boolean)
+      .forEach(line => {
+
+        const parts = line.split(",");
+
+        const priority =
+          Number(parts[0]) || 0;
+
+        const url =
+          parts.slice(1).join(",").trim();
+
+
+        if (url) {
+
+          channels.set(
+            url,
+            priority
+          );
+
+        }
+
+      });
+
+
+    // Removed channels
+    for (const url of livePlaylistChannels.keys()) {
+
+      if (!channels.has(url)) {
+
+        stopMonitoring(url);
+
+      }
+
+    }
+
+
+    // New / changed channels
+    for (const [url, priority] of channels) {
+
+      const oldPriority =
+        livePlaylistChannels.get(url);
+
+
+      if (
+        oldPriority === undefined ||
+        oldPriority !== priority
+      ) {
+
+        startMonitoring(
+          url,
+          priority
+        );
+
+      }
+
+    }
+
+
+    livePlaylistChannels = channels;
+
+
+  } catch (err) {
+
+    logToVirtualWindow(
+      ERROR_TEXT,
+      MEDIA_TEXT,
+      `Live playlist update failed: ${err.message}`
+    );
+
+  }
+}
+
+async function clearLiveVideoPlaylist() {
+
+  try {
+
+    await obs.call(
+      "SetInputSettings",
+      {
+        inputName: OBS_SOURCE_LIVE_VIDEO,
+
+        inputSettings: {
+          playlist: []
+        }
+      }
+    );
+
+
+    logToVirtualWindow(
+      INFO_TEXT,
+      MEDIA_TEXT,
+      "Live Video playlist cleared at startup."
+    );
+
+
+  } catch (err) {
+
+    logToVirtualWindow(
+      ERROR_TEXT,
+      MEDIA_TEXT,
+      `Failed to clear Live Video playlist: ${err.message}`
+    );
+
+  }
+}
+
 async function warmupOllama() {
   try {
     logToVirtualWindow(
@@ -679,6 +853,7 @@ async function main() {
 
     try {
       await connectOBS();
+      await clearLiveVideoPlaylist();
     } catch (err) {
       logToVirtualWindow(
         ERROR_TEXT,
@@ -810,9 +985,12 @@ async function main() {
 
     startRotationService();
 
-    startMonitoring("https://www.youtube.com/@G0HEU", 10 /* 10 is higher, 1 is lower */);
+    await updateLivePlaylist();
 
-    startMonitoring("https://www.youtube.com/@RFRadioUK", 20);
+    setInterval(
+      updateLivePlaylist,
+      10000
+    );
 
     await warmupOllama();
 

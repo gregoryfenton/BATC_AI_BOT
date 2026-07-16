@@ -41,6 +41,7 @@ const state = {
     otherPtr: 0,
 
     eventSlots: [],
+    pinnedSlots: [],
     otherSlots: [],
 
     initialised: false,

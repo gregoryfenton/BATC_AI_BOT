@@ -25,13 +25,62 @@ async function isOBSConnected() {
 }
 
 function bufferOBSRequest(requestType, requestData) {
+
+  // Requests that must happen immediately because later operations
+  // depend on OBS being in this state.
+  const immediateRequests = new Set([
+    "SetInputSettings",
+    "StartInput",
+    "StopInput",
+  ]);
+
+  let requests;
+
   if (Array.isArray(requestType)) {
-    pendingRequests.push(...requestType);
+    requests = requestType;
   } else {
-    pendingRequests.push({ requestType, requestData });
+    requests = [
+      {
+        requestType,
+        requestData,
+      }
+    ];
   }
 
-  if (!requestTimer) {
+  for (const request of requests) {
+
+    const isImmediate =
+      immediateRequests.has(request.requestType) &&
+      (
+        request.requestType === "StartInput" ||
+        request.requestType === "StopInput" ||
+        (
+          request.requestType === "SetInputSettings" &&
+          request.requestData?.inputSettings?.playlist !== undefined
+        )
+      );
+
+    if (isImmediate) {
+
+      obs.call(
+        request.requestType,
+        request.requestData
+      ).catch(err => {
+        logToVirtualWindow(
+          ERROR_TEXT,
+          OBS_TEXT,
+          `Immediate OBS request failed: ${request.requestType}: ${err.message}`
+        );
+      });
+
+    } else {
+
+      pendingRequests.push(request);
+
+    }
+  }
+
+  if (pendingRequests.length && !requestTimer) {
     requestTimer = setTimeout(async () => {
       await flushRequests();
     }, 100);

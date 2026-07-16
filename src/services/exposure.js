@@ -57,7 +57,7 @@ const {
   LONGITUDE,
 } = require(process.cwd() + "/src/config");
 
-const CAMERA_DEVICE = "/dev/video0";
+const CAMERA_DEVICE = "/dev/webcam";
 
 const MAX_EXPOSURE = 5000;
 const EXPOSURE_INTERVAL_MS = 300000;
@@ -107,15 +107,10 @@ async function resetCameraExposure(targetExposure) {
   );
    */
 
-  bufferOBSRequest("SetInputSettings", {
-    inputName: `Webcam`,
-    inputSettings: { device_id: "" }
-  });
-
   await runCommand(`reset-webcam`);
   bufferOBSRequest("SetInputSettings", {
     inputName: `Webcam`,
-    inputSettings: { device_id: "/dev/video0" }
+    inputSettings: { device_id: CAMERA_DEVICE }
   });
 
 }
@@ -153,21 +148,9 @@ async function adjustExposure() {
       targetExposure = 5000;
     }
 
-    logToVirtualWindow(
-      INFO_TEXT,
-      CAMERA_TEXT,
-      "Retraining webcam exposure via V4L2.",
-    );
-
     await resetCameraExposure(targetExposure);
-
-    logToVirtualWindow(
-      INFO_TEXT,
-      CAMERA_TEXT,
-      `Sun altitude: ${altitudeDegrees.toFixed(2)}. Exposure: ${targetExposure}`,
-    );
-  } catch (error) {
-    logToVirtualWindow(ERROR_TEXT, CAMERA_TEXT, `exposure adjustment failed: ${error.message}`);
+  } catch (e) {
+    logToVirtualWindow(ERROR_TEXT, CAMERA_TEXT, e.message);
   }
 }
 

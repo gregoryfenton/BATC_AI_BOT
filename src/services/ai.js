@@ -371,7 +371,8 @@ async function generateAIResponse(prompt, senderName, senderMessage = null) {
     try {
       await updateOBSText(
         OBS_SOURCE_AI_OUTPUT,
-        `:: ${lastMessageToBot}${NEWLINE_TEXT}:: ${finalText}${NEWLINE_TEXT}${AI_IDLE}`,
+        //`:: ${lastMessageToBot}${NEWLINE_TEXT}:: ${finalText}${NEWLINE_TEXT}${AI_IDLE}`,
+        `🟣 ${finalText}${NEWLINE_TEXT}${AI_IDLE}`,
       );
     } catch (err) {
       logToVirtualWindow(

@@ -20,10 +20,15 @@ const {
 } = require(process.cwd() + "/src/services/obsMetadata");
 
 const {
+  updateLiveQR
+} = require(process.cwd() + "/src/services/qr");
+
+const {
   INFO_TEXT,
   MEDIA_TEXT,
   ERROR_TEXT,
   OBS_SOURCE_MAIN_STREAM_VIDEO,
+  OBS_SOURCE_LIVE_VIDEO,
 } = require(process.cwd() + "/src/config");
 
 const { obs } = require(process.cwd() + "/src/services/obs");
@@ -34,6 +39,7 @@ const { obs } = require(process.cwd() + "/src/services/obs");
 
 // URL of the channel currently controlling playback
 let activeLiveChannel = null;
+const monitoredChannels = new Map();
 
 // Saved jukebox state
 let savedPlaylist = null;
@@ -141,7 +147,14 @@ async function updateLiveStatus(channelUrl, status, priority = 0) {
 
 
     if (status.metadata) {
+
       updateYouTubeMetadata(status.metadata);
+
+
+      await updateLiveQR(
+        channelUrl,
+        status.metadata.channelName
+      );
     }
 
     try {
@@ -182,11 +195,14 @@ async function updateLiveStatus(channelUrl, status, priority = 0) {
 /**
  * Switch OBS to the supplied live stream URL.
  */
+ /**
+  * Switch OBS to the supplied live stream URL.
+  * Uses separate Live Video source so playlist is untouched.
+  */
 async function switchToLiveStream(streamUrl) {
 
   try {
 
-    // Save playlist only once
     if (!savedPlaylist) {
 
       const status = await obs.call(
@@ -210,7 +226,7 @@ async function switchToLiveStream(streamUrl) {
 
 
       savedPosition =
-        status.mediaCursor;
+        status.mediaCursor || 0;
 
 
       logToVirtualWindow(
@@ -221,10 +237,21 @@ async function switchToLiveStream(streamUrl) {
     }
 
 
+    // Pause current jukebox
+    await obs.call(
+      "TriggerMediaInputAction",
+      {
+        inputName: OBS_SOURCE_MAIN_STREAM_VIDEO,
+        mediaAction: "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"
+      }
+    );
+
+
+    // Load live stream into separate VLC source
     await obs.call(
       "SetInputSettings",
       {
-        inputName: OBS_SOURCE_MAIN_STREAM_VIDEO,
+        inputName: OBS_SOURCE_LIVE_VIDEO,
 
         inputSettings: {
           playlist: [
@@ -238,10 +265,20 @@ async function switchToLiveStream(streamUrl) {
     );
 
 
+    // Start live playback
+    await obs.call(
+      "TriggerMediaInputAction",
+      {
+        inputName: OBS_SOURCE_LIVE_VIDEO,
+        mediaAction: "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY"
+      }
+    );
+
+
     logToVirtualWindow(
       INFO_TEXT,
       MEDIA_TEXT,
-      "OBS switched to live stream."
+      "Live stream started in Live Video source."
     );
 
 
@@ -250,7 +287,7 @@ async function switchToLiveStream(streamUrl) {
     logToVirtualWindow(
       ERROR_TEXT,
       MEDIA_TEXT,
-      `Failed to switch to live stream: ${err.message}`
+      `Failed to start live stream: ${err.message}`
     );
 
     throw err;
@@ -261,63 +298,86 @@ async function switchToLiveStream(streamUrl) {
 /**
  * Restore the original jukebox playlist.
  */
-async function restoreJukebox() {
+ /**
+  * Stop live video and resume jukebox.
+  */
+ async function restoreJukebox() {
 
-  if (!savedPlaylist) {
-    return;
-  }
-
-
-  try {
-
-    await obs.call(
-      "SetInputSettings",
-      {
-        inputName: OBS_SOURCE_MAIN_STREAM_VIDEO,
-
-        inputSettings: {
-          playlist: savedPlaylist
-        }
-      }
-    );
+   if (!savedPlaylist) {
+     return;
+   }
 
 
-    // Allow OBS media source to reload
-    await new Promise(
-      resolve => setTimeout(resolve, 1000)
-    );
+   try {
+
+     // Stop live source
+     await obs.call(
+       "TriggerMediaInputAction",
+       {
+         inputName: OBS_SOURCE_LIVE_VIDEO,
+         mediaAction: "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP"
+       }
+     );
 
 
-    seekMediaInput(
-      OBS_SOURCE_MAIN_STREAM_VIDEO,
-      savedPosition
-    );
+     // Clear live playlist
+     await obs.call(
+       "SetInputSettings",
+       {
+         inputName: OBS_SOURCE_LIVE_VIDEO,
+
+         inputSettings: {
+           playlist: []
+         }
+       }
+     );
 
 
-    clearYouTubeMetadata();
+     // Resume jukebox
+     await obs.call(
+       "TriggerMediaInputAction",
+       {
+         inputName: OBS_SOURCE_MAIN_STREAM_VIDEO,
+         mediaAction: "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY"
+       }
+     );
 
 
-    logToVirtualWindow(
-      INFO_TEXT,
-      MEDIA_TEXT,
-      "Jukebox playlist restored."
-    );
+     // Restore exact position
+     await new Promise(
+       resolve => setTimeout(resolve, 500)
+     );
 
 
-  } catch (err) {
-
-    logToVirtualWindow(
-      ERROR_TEXT,
-      MEDIA_TEXT,
-      `Failed to restore jukebox: ${err.message}`
-    );
-  }
+     await seekMediaInput(
+       OBS_SOURCE_MAIN_STREAM_VIDEO,
+       savedPosition
+     );
 
 
-  savedPlaylist = null;
-  savedPosition = 0;
-}
+     clearYouTubeMetadata();
 
+
+     logToVirtualWindow(
+       INFO_TEXT,
+       MEDIA_TEXT,
+       "Live ended. Jukebox resumed."
+     );
+
+
+   } catch (err) {
+
+     logToVirtualWindow(
+       ERROR_TEXT,
+       MEDIA_TEXT,
+       `Failed to restore jukebox: ${err.message}`
+     );
+   }
+
+
+   savedPlaylist = null;
+   savedPosition = 0;
+ }
 
 /**
  * Gracefully shut down.
@@ -429,6 +489,11 @@ function startMonitoring(
   intervalMs = 180000
 ) {
 
+  if (monitoredChannels.has(channelUrl)) {
+    return;
+  }
+
+
   logToVirtualWindow(
     INFO_TEXT,
     MEDIA_TEXT,
@@ -478,18 +543,62 @@ function startMonitoring(
   };
 
 
-  // Immediate check
   poll();
 
 
-  // Continue polling
-  setInterval(
+  const timer = setInterval(
     poll,
     intervalMs
   );
+
+
+  monitoredChannels.set(
+    channelUrl,
+    {
+      timer,
+      priority
+    }
+  );
 }
 
+function stopMonitoring(channelUrl) {
+
+  const monitor =
+    monitoredChannels.get(channelUrl);
+
+
+  if (!monitor) {
+    return;
+  }
+
+
+  clearInterval(
+    monitor.timer
+  );
+
+
+  monitoredChannels.delete(
+    channelUrl
+  );
+
+
+  logToVirtualWindow(
+    INFO_TEXT,
+    MEDIA_TEXT,
+    `Monitoring stopped: ${channelUrl}`
+  );
+
+
+  if (activeLiveChannel === channelUrl) {
+
+    activeLiveChannel = null;
+
+    restoreJukebox();
+
+  }
+}
 
 module.exports = {
-  startMonitoring
+  startMonitoring,
+  stopMonitoring
 };
